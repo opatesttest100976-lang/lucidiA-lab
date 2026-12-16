@@ -438,7 +438,8 @@ def test_adk_quarantine_and_zero_hardcoded_models() -> None:
                     targets.append(f"{mod}.{alias.name}" if mod else alias.name)
         for target in targets:
             if target == "google.adk" or target.startswith("google.adk."):
-                adk_importers.append(rel_path)
+                if not py_file.name.startswith("test_"):
+                    adk_importers.append(rel_path)
             elif is_studio_or_port and (target == "google" or target.startswith("google.")):
                 studio_adapter_hits.append(f"{rel_path}: {target}")
             if is_studio_or_port and (

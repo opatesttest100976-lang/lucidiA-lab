@@ -1535,3 +1535,23 @@ def test_subagent_harness_composers_and_diagnostics() -> None:
     assert "numbered_prior_source" in json.loads(sc_user)
     vc_sys, vc_user = compose_vision_critic_prompts(bp, fp)
     assert "[SKILL:vision_zero_history_rubric]" in vc_sys and "KvCacheScene" not in vc_user
+
+
+# Verify all native AgentSkills SKILL.md manifests load via google.adk.skills.load_skills_from_dir.
+def test_adk_studio_skills_dir_loads_via_native_adk_loader() -> None:
+    """Confirm native ADK skill directory loader parses all six Studio SKILL.md bundles."""
+    from google.adk.skills import load_skills_from_dir
+
+    skills_root = Path(__file__).resolve().parent / "studio_skills"
+    loaded = {skill.name: skill for skill in load_skills_from_dir(skills_root)}
+    assert set(loaded) == {
+        "blueprint-storyboarding",
+        "locale-placeholder-grounding",
+        "manim-code-and-math",
+        "manim-surgical-repair",
+        "manim-workspace-core",
+        "vision-zero-history-critic",
+    }
+    # Verify Manim core and surgical repair skills expose lint_manim_scene via adk_additional_tools.
+    for name in ("manim-workspace-core", "manim-surgical-repair"):
+        assert loaded[name].frontmatter.metadata.get("adk_additional_tools") == ["lint_manim_scene"]

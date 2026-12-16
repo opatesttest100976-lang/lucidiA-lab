@@ -54,3 +54,6 @@ strict = true
 mypy_path = "."
 explicit_package_bases = true
 warn_unused_ignores = true
+
+[tool.setuptools.package-data]
+"src.adapters" = ["studio_skills/*/SKILL.md"]
