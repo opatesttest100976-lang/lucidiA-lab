@@ -738,6 +738,9 @@ def test_studio_llm_adapter_gemini_afc_ollama_multimodal_and_zero_cost_ledger(
     sc_usr = json.loads(ollama_requests[-1]["messages"][1]["content"])
     toks = (
         "Allowed imports ONLY: manim, lucidia_manim_kit, math, numpy, typing, __future__",
+        "RoundedRectangle",
+        "self.mobject",
+        "self.rectangle",
         "load_scene_workspace",
         "safe_text",
         "code_card",
@@ -745,10 +748,12 @@ def test_studio_llm_adapter_gemini_afc_ollama_multimodal_and_zero_cost_ledger(
         "dim_and_reveal_tex",
         "attribution_footer",
         "Group(",
+        "clock.spend",
         "clock.remaining()",
     )
     assert all(tok in sc_sys for tok in toks)
     assert sc_usr["beats"][0]["beat_id"] == "beat-1"
+    assert "code_snippet" in sc_usr["beats"][0] and "math_tex" in sc_usr["beats"][0]
     assert sc_usr["attribution_footer"] == pack.cc_by_attribution_footer
 
     # Verify Zero-History 4-arg Gate B critique sends base64 PNG without scene code.
@@ -1408,3 +1413,44 @@ def test_stage_c_failure_logging_and_cli_rescue_diagnostics(
     # Confirm compile/Gate A warning log and compile_tries=3 + reasons tail in CLI output.
     assert "Stage C compile/Gate A failed for fr-FR (compile=1, visual=0): c1" in caplog.text
     assert "compile_tries=3" in out2 and "reasons=['c1', 'c2', 'c3']" in out2
+
+
+# Verify Rich traceback compaction and fail-closed studio-smoke CLI orchestration.
+def test_summarize_manim_stderr_and_studio_smoke_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify Rich Manim stderr compaction and `studio-smoke` pass/fail-closed behavior.
+
+    Args:
+        tmp_path: Pytest temporary directory for SQLite smoke database files.
+        monkeypatch: Pytest monkeypatch fixture for forcing SceneCoder rescue failure.
+        capsys: Pytest stdout/stderr capture fixture for CLI output verification.
+    """
+    import lucidia_tool
+    from src.adapters.fakes.fake_studio_ports import FakeSceneCoderPort
+    from src.adapters.ffmpeg_frame_telemetry import summarize_manim_stderr
+
+    rich_err = (
+        "╭────────────────── Traceback (most recent call last) ──────────────────╮\n"
+        "│ /venv/lib/python3.13/site-packages/manim/scene/scene.py:320 in render │\n"
+        "│ /tmp/renders/sim_eval_001/en-US/scene.py:69 in _create_chat_interface │\n"
+        "│ ❱  69 │   │   chat_box = self.mobject.create_box(width=3, height=2)   │\n"
+        "╰───────────────────────────────────────────────────────────────────────╯\n"
+        "AttributeError: 'SimEvalScene' object has no attribute 'mobject'\n"
+    )
+    compact = summarize_manim_stderr(rich_err, max_chars=240)
+    assert len(compact) <= 240 and "╭" not in compact and "site-packages/manim" not in compact
+    assert "scene.py:69" in compact and "AttributeError: 'SimEvalScene'" in compact
+    assert summarize_manim_stderr("boom") == "boom"
+
+    ok_cmd = ["studio-smoke", "--db", str(tmp_path / "ok.db"), "--dry-run-studio"]
+    assert asyncio.run(lucidia_tool.run_async_cli(ok_cmd)) == 0
+    assert "STUDIO_SMOKE_OK COMPLETED locales=['en-US']" in capsys.readouterr().out
+
+    errs = [StudioError("e1"), StudioError("e2"), StudioError("e3")]
+    monkeypatch.setattr(
+        "src.adapters.studio_cli_runner.FakeSceneCoderPort",
+        lambda: FakeSceneCoderPort(outcomes=errs),
+    )
+    assert asyncio.run(lucidia_tool.run_async_cli(ok_cmd)) == 1
+    assert "rescue locale=en-US compile_tries=3" in capsys.readouterr().out
