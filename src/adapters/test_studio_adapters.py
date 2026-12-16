@@ -537,29 +537,24 @@ def test_studio_llm_adapter_gemini_afc_ollama_multimodal_and_zero_cost_ledger(
     closed_flags: list[bool] = []
     raise_sdk_error = False
 
+    import google as real_google
+    from google.genai import types as real_genai_types
+    from pydantic import Field
+
     class _FakeGenAiTypes:
         """Stub `google.genai.types` capturing `AutomaticFunctionCallingConfig`."""
 
-        class AutomaticFunctionCallingConfig:
-            """Stub AFC config recording `disable` flag."""
+        class AutomaticFunctionCallingConfig(real_genai_types.AutomaticFunctionCallingConfig):
+            """Stub AFC config preserving real schema and `disable` flag."""
 
-            def __init__(self, *, disable: bool = False) -> None:
-                """Store disable boolean.
+        class GenerateContentConfig(real_genai_types.GenerateContentConfig):
+            """Stub GenerateContentConfig retaining `kwargs` and real ADK config fields."""
 
-                Args:
-                    disable: Whether automatic function calling is disabled.
-                """
-                self.disable = disable
-
-        class GenerateContentConfig:
-            """Stub GenerateContentConfig retaining config kwargs."""
+            kwargs: dict[str, Any] = Field(default_factory=dict)
 
             def __init__(self, **kwargs: Any) -> None:
-                """Store generation config fields.
-
-                Args:
-                    **kwargs: Arbitrary config fields forwarded to Gemini stub.
-                """
+                """Store raw kwargs alongside real `GenerateContentConfig` fields."""
+                super().__init__(**kwargs)
                 self.kwargs = kwargs
 
     class _FakeAsyncModels:
@@ -654,9 +649,6 @@ def test_studio_llm_adapter_gemini_afc_ollama_multimodal_and_zero_cost_ledger(
             """
             self.api_key = api_key
             self.aio = _FakeAio()
-
-    import google as real_google
-    from google.genai import types as real_genai_types
 
     # Register fake google.genai preserving real types (Content/Blob) for ADK runtime flows.
     fake_types = types.ModuleType("google.genai.types")
