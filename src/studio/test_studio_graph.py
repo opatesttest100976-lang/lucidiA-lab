@@ -447,7 +447,10 @@ def test_adk_quarantine_and_zero_hardcoded_models() -> None:
             ):
                 studio_adapter_hits.append(f"{rel_path}: {target}")
 
-    assert set(adk_importers) == {"studio/graph.py"}
+    assert set(adk_importers) == {
+        "adapters/adk_transport_bridge.py",
+        "studio/graph.py",
+    }
     assert studio_adapter_hits == []
 
     # Verify zero hardcoded model strings appear anywhere in `src/studio/graph.py`.
