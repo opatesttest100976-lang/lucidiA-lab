@@ -198,7 +198,10 @@ def _build_studio_orchestrator(
             allow_soft_override=bool(args.allow_soft_override),
         )
     # Wire concrete Phase 2 adapters and MonthlyBudgetGuard for live Studio execution.
-    llm_adapter = StudioLlmAdapter(storage=repo, billing_month_fn=month_fn)
+    attempts = 3 if routing.profile_id == "local_ollama_gpu_v1" else 2
+    llm_adapter = StudioLlmAdapter(
+        storage=repo, billing_month_fn=month_fn, max_schema_attempts=attempts
+    )
     return StudioGraphOrchestrator(
         routing=routing,
         script_port=llm_adapter,
@@ -318,14 +321,15 @@ async def run_studio_smoke(args: argparse.Namespace, repo: SqliteRepository) -> 
         "cc_by_attribution_lines": ["Source: Google Developers Blog (CC-BY-4.0)"],
         "merged_source_markdown": (
             "# Ollama Loopback Architecture\n\n"
-            "Ollama serves local inference over loopback HTTP with bounded GPU memory "
-            "and deterministic JSON schema validation."
+            "Ollama serves local inference over loopback HTTP with bounded GPU memory.\n\n"
+            "Quantized KV-Cache paging keeps long-context latency predictable under strict "
+            "JSON schema validation."
         ),
         "target_format": "DUAL_FUNNEL",
         "learner_angles_by_locale": {
             loc: "Explain local Ollama loopback architecture concisely." for loc in canonical_locs
         },
-        "preserved_tech_terms": ["Ollama"],
+        "preserved_tech_terms": ["Ollama", "KV-Cache"],
     }
     canon = json.dumps(raw_brief, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     raw_brief["brief_sha256"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()

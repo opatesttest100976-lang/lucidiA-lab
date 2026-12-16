@@ -705,6 +705,7 @@ def test_studio_llm_adapter_gemini_afc_ollama_multimodal_and_zero_cost_ledger(
         )
     )
     assert "<untrusted_source_content " in str(gemini_calls[-1]["contents"])
+    assert "preserved_tech_terms=" in str(gemini_calls[-1]["contents"])
     assert gemini_calls[-1]["config"].kwargs["automatic_function_calling"].disable is True
 
     pack = asyncio.run(
@@ -1294,9 +1295,42 @@ def test_studio_llm_adapter_localize_grounding_and_bounded_schema_retry() -> Non
     assert "beat-1" in beats_prefix and "hook.title" in beats_prefix
     assert "X1000X" in beats_prefix and "X1001X" in beats_prefix
 
-    # Confirm attempt 2 appends RETRY feedback naming the missing X1000X token.
+    # Confirm attempt 2 appends RETRY feedback naming the missing X1000X token and previous_json.
     _, prompt2 = loc_transport.calls[1]
     assert "RETRY:" in prompt2 and "X1000X" in prompt2
+    assert "previous_json=" in prompt2 and "le cache" in prompt2
+
+    # Verify long en-US brief with beat intents lacking terms still grounds excerpts + checklist.
+    long_md = ("Filler architecture text. " * 220) + "\nKV-Cache and WebGPU accelerate inference."
+    long_brief = brief.model_copy(
+        update={"merged_source_markdown": long_md, "target_locales": ("en-US",)}
+    )
+    plain_bp = bp.model_copy(
+        update={
+            "beats": (
+                SceneBeatSpec(
+                    beat_id="beat-1",
+                    string_keys=("hook.title",),
+                    visual_intent="High-level system architecture overview.",
+                ),
+            )
+        }
+    )
+    en_t = _SequenceTransport([missing_x1000x, valid_loc])
+    en_pack = asyncio.run(
+        StudioLlmAdapter(transport=en_t).localize_script(
+            long_brief, plain_bp, resolve_locale_font_profile("en-US"), ep
+        )
+    )
+    assert en_pack.narration_beats["beat-1"] == "KV-Cache accélère WebGPU."
+    _, en_p1 = en_t.calls[0]
+    f_start = en_p1.index("<untrusted_source_content")
+    f_end = en_p1.index("</untrusted_source_content>")
+    assert "Masked placeholder excerpts:" in en_p1[f_start:f_end]
+    assert "- X1000X:" in en_p1[f_start:f_end] and "- X1001X:" in en_p1[f_start:f_end]
+    checklist = en_p1[f_end:]
+    assert "CHECKLIST:" in checklist and '["X1000X", "X1001X"]' in checklist
+    assert "even when locale=en-US" in checklist
 
     # 2. Fail closed with SchemaValidationError when both localization attempts omit X1000X.
     fail_loc_storage = FakeStorage()
