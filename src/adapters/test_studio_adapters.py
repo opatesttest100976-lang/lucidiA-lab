@@ -1549,3 +1549,118 @@ def test_adk_studio_skills_dir_loads_via_native_adk_loader() -> None:
     # Verify Manim core and surgical repair skills expose lint_manim_scene via adk_additional_tools.
     for name in ("manim-workspace-core", "manim-surgical-repair"):
         assert loaded[name].frontmatter.metadata.get("adk_additional_tools") == ["lint_manim_scene"]
+
+
+# Verify multi-turn ADK SkillToolset tool calls, adk_additional_tools gating, and lint guard.
+def test_adk_skill_toolset_subagent_multiturn_and_lint_guard(tmp_path: Path) -> None:
+    """Confirm native ADK SkillToolset tool use, progressive skills, and pre-Manim lint loop."""
+    from src.adapters.gemini_triage_adapter import RawLlmResponse
+
+    with pytest.raises(StudioError):
+        StudioLlmAdapter(max_coder_lint_attempts=True)
+
+    bp, pack = _make_blueprint(), _make_pack("fr-FR")
+    align = AlignmentTrack(
+        locale="fr-FR",
+        words=(WordTiming(word="KV-Cache", start=0.0, end=2.0),),
+        total_duration_seconds=2.0,
+    )
+    ep = get_model_routing_profile("local_ollama_gpu_v1").resolve(NodeRole.SCENE_CODER_INITIAL)
+    bad = (
+        "from manim import Scene\nfrom lucidia_manim_kit import load_scene_workspace, safe_text\n"
+        "typing = typing\nclass Bad(Scene):\n"
+        "    def construct(self) -> None:\n        self.rectangle(width=3, color=BLUE)\n"
+        "        safe_text('x', bogus=1)\n"
+    )
+    calls: list[tuple[str, str]] = []
+
+    class _AdkTransport:
+        """Fake transport replaying scripted ADK tool-call and schema JSON replies."""
+
+        def __init__(self, payloads: Sequence[str]) -> None:
+            self._payloads, self._idx = list(payloads), 0
+
+        async def generate(self, **kw: Any) -> RawLlmResponse:
+            calls.append((kw["system_instruction"], kw["user_prompt"]))
+            pos, self._idx = self._idx, self._idx + 1
+            return RawLlmResponse(json_text=self._payloads[pos], input_tokens=90, output_tokens=40)
+
+    # 1. Multi-turn SkillToolset: load_skill -> unlock lint_manim_scene -> ref -> lint -> submit.
+    store = FakeStorage()
+    scripted = [
+        json.dumps({"name": "load_skill", "parameters": {"skill_name": "manim-workspace-core"}}),
+        json.dumps(
+            {
+                "name": "load_skill_resource",
+                "parameters": {
+                    "skill_name": "manim-workspace-core",
+                    "file_path": "references/live_kit_signatures.md",
+                },
+            }
+        ),
+        json.dumps({"name": "lint_manim_scene", "parameters": {"source_code": bad}}),
+        json.dumps(
+            {"name": "set_model_response", "parameters": {"source_code": _CLEAN_MANIM_CODE}}
+        ),
+    ]
+    code = asyncio.run(
+        StudioLlmAdapter(
+            transport=_AdkTransport(scripted),
+            storage=store,
+            billing_month_fn=lambda: "2026-12",
+        ).generate_scene_code(bp, pack, align, ep)
+    )
+    assert "class KvCacheScene" in code and len(calls) == 4 and len(store.budget_entries) == 4
+    assert "<available_skills>" in calls[0][0] and "manim-workspace-core" in calls[0][0]
+    assert "lint_manim_scene" not in calls[0][0] and "lint_manim_scene" in calls[1][0]
+    assert "manim-code-and-math" not in calls[0][0]
+    assert "load_scene_workspace(" in calls[2][1]
+    assert all(
+        m in calls[3][1] for m in ("Undefined name 'typing'", "self.rectangle", "BLUE", "safe_text")
+    )
+
+    # 2. Direct JSON submission hits before_tool_callback, activates repair skill, and recovers.
+    calls.clear()
+    rec_code = asyncio.run(
+        StudioLlmAdapter(
+            transport=_AdkTransport(
+                [json.dumps({"source_code": bad}), json.dumps({"source_code": _CLEAN_MANIM_CODE})]
+            )
+        ).generate_scene_code(bp, pack, align, ep)
+    )
+    assert "class KvCacheScene" in rec_code and len(calls) == 2
+    assert "[PREFLIGHT_LINT_FAILED]" in calls[1][1] and "numbered_prior_source:" in calls[1][1]
+    with pytest.raises(StaticGuardError):
+        asyncio.run(
+            StudioLlmAdapter(
+                transport=_AdkTransport([json.dumps({"source_code": bad})] * 2)
+            ).generate_scene_code(bp, pack, align, ep)
+        )
+
+    # 3. Progressive code/math skill unlocks on code_snippet; Gate B isolates vision critic.
+    calls.clear()
+    bp_code = bp.model_copy(
+        update={"beats": (bp.beats[0].model_copy(update={"code_snippet": "x = 1"}),)}
+    )
+    asyncio.run(
+        StudioLlmAdapter(
+            transport=_AdkTransport([json.dumps({"source_code": _CLEAN_MANIM_CODE})])
+        ).generate_scene_code(bp_code, pack, align, ep)
+    )
+    assert "manim-code-and-math" in calls[0][0]
+    sheet = tmp_path / "gate_b.png"
+    sheet.write_bytes(_make_png_bytes())
+    v_tr = _AdkTransport(
+        [
+            json.dumps(
+                {"verdict": "APPROVE", "issues": [], "suggested_fixes": [], "confidence": 0.99}
+            )
+        ]
+    )
+    verdict = asyncio.run(
+        StudioLlmAdapter(transport=v_tr).critique_contact_sheet(
+            str(sheet), bp, resolve_locale_font_profile("fr-FR"), ep
+        )
+    )
+    assert verdict.verdict == "APPROVE"
+    assert "vision-zero-history-critic" in calls[-1][0] and "KvCacheScene" not in calls[-1][1]
