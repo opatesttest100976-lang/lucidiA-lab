@@ -14,9 +14,11 @@ from typing import Any
 from google.adk.agents import LlmAgent
 from google.adk.agents.invocation_context import LlmCallsLimitExceededError
 from google.adk.agents.run_config import RunConfig
+from google.adk.apps import App
 from google.adk.plugins import ReflectAndRetryModelPlugin
 from google.adk.runners import InMemoryRunner
 from google.adk.tools.base_tool import BaseTool
+from google.adk.tools.function_tool import FunctionTool
 from google.adk.tools.skill_toolset import SkillToolset
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types as genai_types
@@ -55,6 +57,7 @@ async def run_skilled_subagent[T: BaseModel](
     | None = None,
     on_validation_error: Callable[[ValidationError, str], str] | None = None,
     additional_tools: Sequence[BaseTool] = (),
+    additional_callables: Sequence[Callable[..., Any]] = (),
     has_code_or_math: bool = False,
     has_repair: bool = False,
     image_png_bytes: bytes | None = None,
@@ -77,6 +80,7 @@ async def run_skilled_subagent[T: BaseModel](
         post_validate: Optional semantic/lint validator returning an error note for self-repair.
         on_validation_error: Optional formatter turning `ValidationError` and JSON into feedback.
         additional_tools: Extra `BaseTool` instances unlocked by skill activation.
+        additional_callables: Plain Python tool functions wrapped via ADK `FunctionTool`.
         has_code_or_math: Passed to `build_role_skill_toolset` for code/math beats.
         has_repair: Passed to `build_role_skill_toolset` during Stage C repair turns.
         image_png_bytes: Optional PNG bytes attached for multimodal Gate B critique.
@@ -91,11 +95,12 @@ async def run_skilled_subagent[T: BaseModel](
         SchemaValidationError: If Pydantic validation fails terminally or `schema_fast_fail=True`.
         Exception: `terminal_error_cls` if `post_validate` exhausts `max_submissions`.
     """
+    all_tools = [*additional_tools, *(FunctionTool(fn) for fn in additional_callables)]
     toolset = build_role_skill_toolset(
         role,
         has_code_or_math=has_code_or_math,
         has_repair=has_repair,
-        additional_tools=additional_tools,
+        additional_tools=all_tools,
     )
     llm = StudioTransportAdkLlm(
         model=endpoint.model_name, transport=transport, endpoint=endpoint, on_usage=on_usage
@@ -150,16 +155,20 @@ async def run_skilled_subagent[T: BaseModel](
         include_contents="none" if zero_history else "default",
         before_tool_callback=_before_tool,
     )
-    runner = InMemoryRunner(
-        agent=agent, app_name="lucidia_studio", plugins=[ReflectAndRetryModelPlugin(max_retries=1)]
+    # Attach ReflectAndRetryModelPlugin via App to avoid deprecated plugins kwarg.
+    app = App(
+        name="lucidia_studio",
+        root_agent=agent,
+        plugins=[ReflectAndRetryModelPlugin(max_retries=1)],
     )
+    runner = InMemoryRunner(app=app)
     # Attach optional contact-sheet image bytes for multimodal Gate B evaluation.
     parts = [genai_types.Part.from_text(text=user_prompt)]
     if image_png_bytes is not None:
         parts.append(genai_types.Part.from_bytes(data=image_png_bytes, mime_type="image/png"))
     sess = await runner.session_service.create_session(app_name="lucidia_studio", user_id="studio")
     # Allocate extra call headroom when skill or lint tools participate before final submission.
-    budget_calls = max(6, max_submissions + 4) if additional_tools else max_submissions + 3
+    budget_calls = max(6, max_submissions + 4) if all_tools else max_submissions + 3
     try:
         async for _ in runner.run_async(
             user_id="studio",
@@ -175,6 +184,23 @@ async def run_skilled_subagent[T: BaseModel](
     if result is not None:
         return result
     raise terminal_exc or SchemaValidationError(f"{agent_name} exited without validated output.")
+
+
+# Activate an ADK SkillToolset skill programmatically during repair callbacks.
+async def activate_toolset_skill(
+    toolset: SkillToolset, tool_context: ToolContext, skill_name: str
+) -> bool:
+    """Activate a named ADK skill on `toolset` for the active `tool_context`.
+
+    Args:
+        toolset: Role-scoped ADK `SkillToolset` bound to the running agent.
+        tool_context: Active ADK `ToolContext` passed to `before_tool_callback`.
+        skill_name: Kebab-case skill manifest identifier to activate.
+
+    Returns:
+        True when newly activated, False if already active.
+    """
+    return await toolset.load_skill(tool_context, skill_name)
 
 
 # Compose system and fenced user prompts for storyboard BlueprintArchitect.
@@ -383,6 +409,7 @@ def compose_vision_critic_prompts(
 # Explicit alphabetically sorted exports required by Ruff RUF022.
 __all__ = [
     "StudioTransportAdkLlm",
+    "activate_toolset_skill",
     "build_live_kit_signatures_md",
     "build_role_skill_toolset",
     "compose_blueprint_prompts",

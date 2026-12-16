@@ -562,22 +562,6 @@ def test_studio_llm_adapter_gemini_afc_ollama_multimodal_and_zero_cost_ledger(
                 """
                 self.kwargs = kwargs
 
-        class Part:
-            """Stub multimodal Part factory."""
-
-            @staticmethod
-            def from_bytes(*, data: bytes, mime_type: str) -> dict[str, Any]:
-                """Return inline bytes descriptor.
-
-                Args:
-                    data: Raw image byte payload.
-                    mime_type: MIME type of the inline part.
-
-                Returns:
-                    Dictionary capturing inline bytes and MIME type.
-                """
-                return {"data": data, "mime_type": mime_type}
-
     class _FakeAsyncModels:
         """Stub `client.aio.models` responding to Studio prompts."""
 
@@ -671,14 +655,22 @@ def test_studio_llm_adapter_gemini_afc_ollama_multimodal_and_zero_cost_ledger(
             self.api_key = api_key
             self.aio = _FakeAio()
 
-    # Register fake google.genai module and test API key in sys.modules / env.
+    import google as real_google
+    from google.genai import types as real_genai_types
+
+    # Register fake google.genai preserving real types (Content/Blob) for ADK runtime flows.
+    fake_types = types.ModuleType("google.genai.types")
+    fake_types.__dict__.update(real_genai_types.__dict__)
+    fake_types.AutomaticFunctionCallingConfig = (  # type: ignore[attr-defined]
+        _FakeGenAiTypes.AutomaticFunctionCallingConfig
+    )
+    fake_types.GenerateContentConfig = _FakeGenAiTypes.GenerateContentConfig  # type: ignore[attr-defined]
     fake_genai = types.ModuleType("google.genai")
     fake_genai.Client = _FakeGenAiClient  # type: ignore[attr-defined]
-    fake_genai.types = _FakeGenAiTypes  # type: ignore[attr-defined]
-    fake_google = types.ModuleType("google")
-    fake_google.genai = fake_genai  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "google", fake_google)
+    fake_genai.types = fake_types  # type: ignore[attr-defined]
+    monkeypatch.setattr(real_google, "genai", fake_genai, raising=False)
     monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+    monkeypatch.setitem(sys.modules, "google.genai.types", fake_types)
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaSuperSecretXYZ")
 
     # Construct StudioLlmAdapter backed by FakeStorage and mocked Ollama transport.
