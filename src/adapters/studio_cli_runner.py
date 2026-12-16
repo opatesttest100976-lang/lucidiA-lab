@@ -200,7 +200,10 @@ def _build_studio_orchestrator(
     # Wire concrete Phase 2 adapters and MonthlyBudgetGuard for live Studio execution.
     attempts = 3 if routing.profile_id == "local_ollama_gpu_v1" else 2
     llm_adapter = StudioLlmAdapter(
-        storage=repo, billing_month_fn=month_fn, max_schema_attempts=attempts
+        storage=repo,
+        billing_month_fn=month_fn,
+        max_schema_attempts=attempts,
+        max_coder_lint_attempts=attempts,
     )
     return StudioGraphOrchestrator(
         routing=routing,
