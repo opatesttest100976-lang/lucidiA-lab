@@ -449,6 +449,7 @@ def test_adk_quarantine_and_zero_hardcoded_models() -> None:
 
     assert set(adk_importers) == {
         "adapters/adk_transport_bridge.py",
+        "adapters/subagent_harness.py",
         "studio/graph.py",
     }
     assert studio_adapter_hits == []

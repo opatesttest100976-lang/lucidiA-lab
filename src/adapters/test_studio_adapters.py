@@ -1490,15 +1490,19 @@ def test_summarize_manim_stderr_and_studio_smoke_cli(
     assert "rescue locale=en-US compile_tries=3" in capsys.readouterr().out
 
 
-# Verify subagent_harness prompt composers and localization diagnostics directly.
+# Verify subagent_harness prompt composers, SkillToolset builders, and localization diagnostics.
 def test_subagent_harness_composers_and_diagnostics() -> None:
-    """Confirm prompt builders inject progressive skills and exact failure diagnostics."""
+    """Confirm prompt builders, ADK SkillToolset bundles, and failure diagnostics work together."""
+    from google.adk.tools.skill_toolset import SkillToolset
+
     from src.adapters.subagent_harness import (
+        build_role_skill_toolset,
         compose_blueprint_prompts,
         compose_scene_coder_prompts,
         compose_translator_prompts,
         compose_vision_critic_prompts,
         diagnose_localization_failure,
+        load_studio_skills,
     )
 
     brief, bp, pack = _make_brief(), _make_blueprint(), _make_pack("fr-FR")
@@ -1509,15 +1513,21 @@ def test_subagent_harness_composers_and_diagnostics() -> None:
         total_duration_seconds=2.0,
     )
 
-    # 1. Blueprint, translator, and diagnostic builders expose grounded constraints.
+    # 1. Native ADK SkillToolset bundles attach live signatures and scope skills progressively.
+    catalog = load_studio_skills()
+    live_refs = catalog["manim-workspace-core"].resources.references["live_kit_signatures.md"]
+    assert "load_scene_workspace(" in live_refs and "safe_text(" in live_refs
+    ts_plain = build_role_skill_toolset(NodeRole.SCENE_CODER_INITIAL, has_code_or_math=False)
+    ts_code = build_role_skill_toolset(NodeRole.SCENE_CODER_INITIAL, has_code_or_math=True)
+    assert isinstance(ts_plain, SkillToolset) and isinstance(ts_code, SkillToolset)
+    assert [s.name for s in ts_plain.skills] == ["manim-workspace-core", "manim-surgical-repair"]
+    assert "manim-code-and-math" in [s.name for s in ts_code.skills]
+
+    # 2. Blueprint, translator, and diagnostic builders expose grounded constraints.
     bp_sys, bp_user = compose_blueprint_prompts(brief, bp.visual_style, bp.aspect_profile)
-    assert "[SKILL:bp_pacing_budget]" in bp_sys and "brief-adp-01" in bp_user
+    assert "storyboard architect" in bp_sys and "brief-adp-01" in bp_user
     loc_sys, loc_user, token_map, joined = compose_translator_prompts(brief, bp, fp)
-    assert (
-        "[SKILL:loc_placeholder_and_pacing]" in loc_sys
-        and "[SKILL:loc_phonetic_and_rtl]" in loc_sys
-    )
-    assert token_map and "tokens=" in loc_user and len(joined) > 0
+    assert "X1000X" in loc_sys and token_map and "tokens=" in loc_user and len(joined) > 0
     diag = diagnose_localization_failure(
         '{"strings": {}, "narration_beats": {}}',
         ValueError("missing fields"),
@@ -1527,14 +1537,14 @@ def test_subagent_harness_composers_and_diagnostics() -> None:
     )
     assert all(m in diag for m in ("missing_string_keys=", "missing_beat_ids=", "missing_tokens="))
 
-    # 2. SceneCoder repair prompt includes numbered lines; Gate B omits scene source code.
+    # 3. SceneCoder repair prompt includes numbered lines; Gate B omits scene source code.
     sc_sys, sc_user = compose_scene_coder_prompts(
         bp, pack, align, prior_source=_CLEAN_MANIM_CODE, repair_feedback=["lint err"]
     )
-    assert "[SKILL:manim_surgical_repair]" in sc_sys
+    assert "load_scene_workspace" in sc_sys
     assert "numbered_prior_source" in json.loads(sc_user)
     vc_sys, vc_user = compose_vision_critic_prompts(bp, fp)
-    assert "[SKILL:vision_zero_history_rubric]" in vc_sys and "KvCacheScene" not in vc_user
+    assert "Gate B" in vc_sys and "KvCacheScene" not in vc_user
 
 
 # Verify all native AgentSkills SKILL.md manifests load via google.adk.skills.load_skills_from_dir.
