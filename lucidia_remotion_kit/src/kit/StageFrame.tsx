@@ -178,7 +178,16 @@ export const StageFrame: React.FC<StageFrameProps> = ({
           borderRadius: 10,
         }}
       >
-        <span>{attributionFooter}</span>
+        <span
+          style={{
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            maxWidth: "100%",
+          }}
+        >
+          {attributionFooter}
+        </span>
       </div>
     </AbsoluteFill>
   );

@@ -172,6 +172,9 @@ export const FlowDiagram: React.FC<FlowDiagramProps> = ({
         justifyContent: "center",
         gap: isPortrait ? 18 : 20,
         width: "100%",
+        // Reserve slight horizontal inset so active node scale stays clear of Gate A borders.
+        paddingInline: isPortrait ? 0 : 12,
+        boxSizing: "border-box",
       }}
     >
       {nodes.map((node, idx) => {
@@ -208,7 +211,7 @@ export const FlowDiagram: React.FC<FlowDiagramProps> = ({
                 justifyContent: "center",
                 gap: 16,
                 opacity: interpolate(enter, [0, 1], [0.22, 1]),
-                transform: `scale(${interpolate(enter, [0, 1], [0.94, isCurrent ? 1.04 : 1])})`,
+                transform: `scale(${interpolate(enter, [0, 1], [0.94, isCurrent ? 1.02 : 1])})`,
               }}
             >
               {node.icon ? (
@@ -351,10 +354,10 @@ export const ComparisonSplit: React.FC<ComparisonSplitProps> = ({
   );
 };
 
-/** Single card entry rendered by `FeatureGrid`. */
+/** Single card entry rendered by `FeatureGrid` (`body` optional to avoid duplication). */
 export interface FeatureCardItem {
   readonly title: string;
-  readonly body: string;
+  readonly body?: string;
   readonly icon?: LucideIconName;
 }
 
@@ -429,15 +432,17 @@ export const FeatureGrid: React.FC<FeatureGridProps> = ({
                 {card.title}
               </span>
             </div>
-            <div
-              style={{
-                fontSize: isPortrait ? 25 : 23,
-                lineHeight: 1.4,
-                color: palette.text_secondary,
-              }}
-            >
-              {card.body}
-            </div>
+            {card.body ? (
+              <div
+                style={{
+                  fontSize: isPortrait ? 25 : 23,
+                  lineHeight: 1.4,
+                  color: palette.text_secondary,
+                }}
+              >
+                {card.body}
+              </div>
+            ) : null}
           </div>
         );
       })}

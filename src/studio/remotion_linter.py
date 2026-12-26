@@ -88,6 +88,11 @@ _UI_ATTR_RE = re.compile(
 _OBJ_PROSE_RE = re.compile(
     r"""(?<!\w)(?P<prop>title|body|label|subtitle|caption|badge)\s*:\s*['"](?P<val>[^'"]+)['"]"""
 )
+_SEQUENCE_OPEN_RE = re.compile(r"<Sequence\b")
+_CUE_FRAMES_ATTR_RE = re.compile(r"\bcueFrames\s*=\s*\{")
+_GLOBAL_WORD_FRAME_RE = re.compile(r"\bwordFrame\s*\(")
+_CARD_TITLE_KEY_RE = re.compile(r"""(?<!\w)title\s*:\s*(?P<expr>[^,}]+)""")
+_CARD_BODY_KEY_RE = re.compile(r"""(?<!\w)body\s*:\s*(?P<expr>[^,}]+)""")
 _JSX_TEXT_RE = re.compile(r"<[A-Za-z][^>]*>([^<>{}]+)</[A-Za-z]")
 _ICON_ATTR_RE = re.compile(
     r"""\b(?P<attr>icon|leftIcon|rightIcon)\s*=\s*(?:\{\s*)?['"](?P<val>[^'"]+)['"](?:\s*\})?"""
@@ -412,9 +417,9 @@ def _check_icons(cleaned: str, mask: bytearray, issues: list[str]) -> None:
             )
 
 
-# Detect R3 header-vs-body string key duplication inside `<StageFrame>` blocks.
+# Detect nested `<Sequence>` inside `<StageFrame>` and R3 header-vs-body key duplication.
 def _check_stage_frame_duplication(cleaned: str, issues: list[str]) -> None:
-    """Flag localized keys repeated between `<StageFrame header={...}>` and its body.
+    """Flag nested `<Sequence>` tags and keys repeated between header and body.
 
     Args:
         cleaned: Comment-stripped TSX source code.
@@ -449,6 +454,18 @@ def _check_stage_frame_duplication(cleaned: str, issues: list[str]) -> None:
         open_tag = cleaned[start : tag_end + 1]
         if open_tag.endswith("/>"):
             continue
+        close_idx = cleaned.find("</StageFrame>", tag_end + 1)
+        if close_idx == -1:
+            continue
+        body_slice = cleaned[tag_end + 1 : close_idx]
+        # Reject `<Sequence>` nested inside `<StageFrame>` even when `header` is omitted.
+        if (seq_match := _SEQUENCE_OPEN_RE.search(body_slice)) is not None:
+            seq_ln = _line_no(cleaned, tag_end + 1 + seq_match.start())
+            issues.append(
+                f"[L{seq_ln}] <Sequence> must wrap <StageFrame> "
+                "(outer <Sequence><StageFrame>...</StageFrame></Sequence>), "
+                "never nest <Sequence> inside <StageFrame>."
+            )
         hdr_match = _HEADER_ATTR_RE.search(open_tag)
         if hdr_match is None:
             continue
@@ -459,10 +476,8 @@ def _check_stage_frame_duplication(cleaned: str, issues: list[str]) -> None:
         hdr_keys = {
             _match_key(m).strip() for m in _STRING_KEY_RE.finditer(open_tag[brace_idx:brace_end])
         }
-        close_idx = cleaned.find("</StageFrame>", tag_end + 1)
-        if close_idx == -1 or not hdr_keys:
+        if not hdr_keys:
             continue
-        body_slice = cleaned[tag_end + 1 : close_idx]
         body_keys = {_match_key(m).strip() for m in _STRING_KEY_RE.finditer(body_slice)}
         overlap = sorted((hdr_keys & body_keys) - {""})
         if overlap:
@@ -470,6 +485,68 @@ def _check_stage_frame_duplication(cleaned: str, issues: list[str]) -> None:
             issues.append(
                 f"[L{ln}] Duplicate header-vs-body text ({formatted}): "
                 "header must NOT repeat a key already shown inside StageFrame body."
+            )
+
+
+# Flag object-literal FeatureGrid cards repeating the exact same key in title and body.
+def _check_duplicate_card_keys(cleaned: str, mask: bytearray, issues: list[str]) -> None:
+    """Reject `{ title: t('k'), body: t('k') }` duplicate keys inside object literals.
+
+    Args:
+        cleaned: Comment-stripped TSX source code.
+        mask: Bytearray mask from `_string_mask` flagging offsets inside strings.
+        issues: Mutable diagnostic list receiving `[L<n>]` error entries.
+    """
+    for idx, ch in enumerate(cleaned):
+        if ch != "{" or mask[idx]:
+            continue
+        end = _find_matching_brace(cleaned, idx)
+        if end == -1:
+            continue
+        inner = cleaned[idx + 1 : end]
+        # Skip outer containers holding nested objects so each card literal is checked once.
+        if "{" in inner:
+            continue
+        t_match = _CARD_TITLE_KEY_RE.search(inner)
+        b_match = _CARD_BODY_KEY_RE.search(inner)
+        if t_match is None or b_match is None:
+            continue
+        t_keys = {_match_key(m).strip() for m in _STRING_KEY_RE.finditer(t_match.group("expr"))}
+        b_keys = {_match_key(m).strip() for m in _STRING_KEY_RE.finditer(b_match.group("expr"))}
+        if len(t_keys) == 1 and t_keys == b_keys:
+            dup_key = next(iter(t_keys))
+            if dup_key:
+                ln = _line_no(cleaned, idx)
+                issues.append(
+                    f"[L{ln}] Duplicate card title/body key {dup_key!r}: "
+                    "assign a distinct string_key to body or omit optional body on FeatureGrid."
+                )
+
+
+# Flag global `clock.wordFrame(...)` inside `<Sequence>` `cueFrames` attributes.
+def _check_sequence_word_frame(cleaned: str, mask: bytearray, issues: list[str]) -> None:
+    """Require beat-local `wordFrameInBeat(...)` inside `<Sequence>` `cueFrames`.
+
+    Args:
+        cleaned: Comment-stripped TSX source code.
+        mask: Bytearray mask from `_string_mask` flagging offsets inside strings.
+        issues: Mutable diagnostic list receiving `[L<n>]` error entries.
+    """
+    if _SEQUENCE_OPEN_RE.search(cleaned) is None:
+        return
+    for match in _CUE_FRAMES_ATTR_RE.finditer(cleaned):
+        if mask[match.start()]:
+            continue
+        brace_idx = match.end() - 1
+        brace_end = _find_matching_brace(cleaned, brace_idx)
+        if brace_end == -1:
+            continue
+        expr = cleaned[brace_idx : brace_end + 1]
+        if (bad := _GLOBAL_WORD_FRAME_RE.search(expr)) is not None:
+            ln = _line_no(cleaned, brace_idx + bad.start())
+            issues.append(
+                f"[L{ln}] Global clock.wordFrame(...) inside <Sequence> cueFrames hides "
+                "beats 2..N; use beat-local clock.wordFrameInBeat('<beat_id>', '<word>') instead."
             )
 
 
@@ -546,6 +623,8 @@ def lint_remotion_source(
             "useCurrentFrame, or kit motion components."
         )
     _check_stage_frame_duplication(cleaned, issues)
+    _check_duplicate_card_keys(cleaned, mask, issues)
+    _check_sequence_word_frame(cleaned, mask, issues)
     return issues
 
 

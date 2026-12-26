@@ -723,6 +723,10 @@ def _compact_attribution_text(raw: str) -> str:
     return _compact_attribution_segment(normalized)
 
 
+# Public alias exposing URL compaction for reuse by RemotionRendererAdapter.
+compact_attribution_text = _compact_attribution_text
+
+
 # Mandatory CC-BY-4.0 source attribution footer pinned inside bottom safe margin.
 def attribution_footer(
     attribution_text: str,
@@ -776,6 +780,7 @@ __all__ = [
     "architecture_dag",
     "attribution_footer",
     "code_card",
+    "compact_attribution_text",
     "dim_and_reveal_tex",
     "feature_cards",
     "safe_text",

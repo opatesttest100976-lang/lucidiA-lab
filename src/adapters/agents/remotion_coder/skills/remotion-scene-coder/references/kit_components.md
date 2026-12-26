@@ -55,7 +55,7 @@ export interface SceneInputProps {
 - **`HeroCallout`**: `palette`, `aspectProfile`, `title`, `subtitle?`, `icon?: LucideIconName` (string, e.g. `"cpu"` — NEVER `<LucideGlyph />`), `badge?`.
 - **`FlowDiagram`**: `palette`, `aspectProfile`, `nodes: readonly { id: string; label: string; icon?: LucideIconName }[]`, `edges: readonly (readonly [string, string])[]`, `cueFrames?`, `direction?`.
 - **`ComparisonSplit`**: `palette`, `aspectProfile`, `leftTitle`, `leftItems: readonly string[]`, `rightTitle`, `rightItems: readonly string[]`, `leftIcon?: LucideIconName`, `rightIcon?: LucideIconName`, `cueFrames?`.
-- **`FeatureGrid`**: `palette`, `aspectProfile`, `cards: readonly { title: string; body: string; icon?: LucideIconName }[]`, `cueFrames?`.
+- **`FeatureGrid`**: `palette`, `aspectProfile`, `cards: readonly { title: string; body?: string; icon?: LucideIconName }[]` (`body` is optional — never duplicate `title`'s key in `body`), `cueFrames?`.
 - **`CodeWindow`**: `palette`, `aspectProfile`, `codeFontFamily`, `code`, `language?`, `highlightRanges?: readonly (readonly [number, number])[]`, `cueFrames?`.
 - **`MetricBars`**: `palette`, `aspectProfile`, `bars: readonly { label: string; value: number; unit? }[]`, `cueFrames?`.
 - **`LucideGlyph`**: `name: LucideIconName`, `color?`, `size?`, `strokeWidth?`.

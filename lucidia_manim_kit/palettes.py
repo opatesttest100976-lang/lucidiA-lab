@@ -133,6 +133,21 @@ def resolve_palette(palette: LucidiaPalette | str | None = None) -> LucidiaPalet
     return resolved
 
 
+# Resolve explicit palette, else inherit active stage palette before falling back to dark.
+def resolve_effective_palette(palette: LucidiaPalette | str | None = None) -> LucidiaPalette:
+    """Resolve `palette` or inherit `get_active_palette()` when `palette` is `None`.
+
+    Args:
+        palette: Optional explicit `LucidiaPalette`, preset name, or `None`.
+
+    Returns:
+        Explicit palette when provided, else active stage palette, else `STUDIO_DARK`.
+    """
+    if palette is not None:
+        return resolve_palette(palette)
+    return get_active_palette() or STUDIO_DARK
+
+
 # Instantiate a positioned Manim shape primitive with safe RoundedRectangle fallback.
 def _glyph_shape(
     manim: Any,
@@ -250,6 +265,7 @@ __all__ = [
     "LucidiaPalette",
     "get_active_palette",
     "lucide_icon",
+    "resolve_effective_palette",
     "resolve_palette",
     "set_active_palette",
 ]
