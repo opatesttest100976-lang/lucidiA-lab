@@ -228,8 +228,10 @@ def build_broll_compositor_args(
         end_s = _fmt_num(cue.end_seconds)
 
         if cue.mode == "pip_card":
+            # Add a subtle editorial frame border so PiP cards read cleanly against canvas.
             chain = (
-                f"scale={pip_w}:{pip_h}:force_original_aspect_ratio=increase,crop={pip_w}:{pip_h}"
+                f"scale={pip_w}:{pip_h}:force_original_aspect_ratio=increase,"
+                f"crop={pip_w}:{pip_h},drawbox=x=0:y=0:w=iw:h=ih:color=0xCBD5E1@0.9:t=2"
             )
             ox, oy = str(pip_x), str(pip_y)
         else:

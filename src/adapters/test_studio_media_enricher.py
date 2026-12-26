@@ -410,7 +410,11 @@ def test_plan_media_enrichment_rules_seeds_and_fallback() -> None:
     plan = plan_media_enrichment(bp, al, cfg)
     assert [j.beat_id for j in plan.visual_jobs] == ["b1_intro_hook", "b2_flow"]
     assert plan.visual_jobs[0].kind == "keyframe"
+    # Auto Beat 1 hook keyframe softly blends as a translucent backdrop (never stuck-on PiP).
+    assert plan.visual_jobs[0].mode == "backdrop"
+    assert plan.visual_jobs[0].opacity == 0.22
     assert plan.visual_jobs[1].kind == "broll"
+    assert plan.visual_jobs[1].mode == "pip_card"
     assert plan.visual_jobs[0].visual_request is not None
     assert "deep slate background" in plan.visual_jobs[0].visual_request.prompt
     assert plan.visual_jobs[0].visual_request.negative_prompt == DEFAULT_NEGATIVE_PROMPT

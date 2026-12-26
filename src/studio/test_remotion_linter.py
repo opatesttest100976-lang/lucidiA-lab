@@ -391,3 +391,94 @@ def test_remotion_linter_rejects_jsx_icon_props_and_bad_object_icons() -> None:
     )
     # Zero diagnostics on valid string-typed icon props.
     assert lint_remotion_source(valid_tsx, allowed_string_keys=("k1", "k2")) == []
+
+
+# Regression tests for Side-by-Side Hardening linter rules (Fixes #2, #3, #5).
+def test_remotion_side_by_side_hardening_rules() -> None:
+    """Reject duplicate card keys, global `wordFrame`, and `<Sequence>` inside `<StageFrame>`."""
+    # 1. Duplicate FeatureGrid card title/body key fails; optional body omitted passes.
+    dup_card_tsx = (
+        "import React from 'react';\n"
+        "import { FeatureGrid, StageFrame, createStringLookup } from './kit';\n"
+        "export const GeneratedScene = (props: any) => {\n"
+        "  const t = createStringLookup(props.strings);\n"
+        "  return (\n"
+        "    <StageFrame palette={props.palette} aspectProfile={props.aspectProfile} "
+        "direction={props.direction} fontFamily={props.fontFamily} progress={0.5} "
+        "attributionFooter={props.attributionFooter}>\n"
+        "      <FeatureGrid cards={[{ title: t('k1'), body: t('k1'), icon: 'cpu' }]} />\n"
+        "    </StageFrame>\n"
+        "  );\n"
+        "};\n"
+    )
+    dup_issues = lint_remotion_source(dup_card_tsx, allowed_string_keys=("k1",))
+    assert any("Duplicate card title/body key 'k1'" in msg for msg in dup_issues)
+
+    # 2. Global wordFrame() inside <Sequence> cueFrames fails; wordFrameInBeat() passes.
+    bad_wf_tsx = (
+        "import React from 'react';\n"
+        "import { Sequence } from 'remotion';\n"
+        "import { ComparisonSplit, StageFrame, createBeatClock, "
+        "createStringLookup } from './kit';\n"
+        "export const GeneratedScene = (props: any) => {\n"
+        "  const clock = createBeatClock(props.alignment, props.fps);\n"
+        "  const t = createStringLookup(props.strings);\n"
+        "  const b2 = clock.beatWindow('b2');\n"
+        "  return (\n"
+        "    <Sequence from={b2.from} durationInFrames={b2.durationInFrames}>\n"
+        "      <StageFrame palette={props.palette} aspectProfile={props.aspectProfile} "
+        "direction={props.direction} fontFamily={props.fontFamily} progress={0.5} "
+        "attributionFooter={props.attributionFooter}>\n"
+        "        <ComparisonSplit leftTitle={t('k1')} rightTitle={t('k2')} "
+        "cueFrames={[clock.wordFrame('left'), clock.wordFrameInBeat('b2', 'right')]} />\n"
+        "      </StageFrame>\n"
+        "    </Sequence>\n"
+        "  );\n"
+        "};\n"
+    )
+    wf_issues = lint_remotion_source(bad_wf_tsx, allowed_string_keys=("k1", "k2"))
+    assert any("Global clock.wordFrame(...)" in msg for msg in wf_issues)
+
+    # 3. <Sequence> nested inside <StageFrame> fails even when header prop is omitted.
+    nested_seq_tsx = (
+        "import React from 'react';\n"
+        "import { Sequence } from 'remotion';\n"
+        "import { HeroCallout, StageFrame, createStringLookup } from './kit';\n"
+        "export const GeneratedScene = (props: any) => {\n"
+        "  const t = createStringLookup(props.strings);\n"
+        "  return (\n"
+        "    <StageFrame palette={props.palette} aspectProfile={props.aspectProfile} "
+        "direction={props.direction} fontFamily={props.fontFamily} progress={0.5} "
+        "attributionFooter={props.attributionFooter}>\n"
+        "      <Sequence from={0} durationInFrames={60}>\n"
+        "        <HeroCallout icon='cpu' title={t('k1')} />\n"
+        "      </Sequence>\n"
+        "    </StageFrame>\n"
+        "  );\n"
+        "};\n"
+    )
+    nested_issues = lint_remotion_source(nested_seq_tsx, allowed_string_keys=("k1",))
+    assert any("<Sequence> must wrap <StageFrame>" in msg for msg in nested_issues)
+
+    # 4. Outer <Sequence> wrapping <StageFrame>, omitted card body, and wordFrameInBeat pass.
+    good_tsx = (
+        "import React from 'react';\n"
+        "import { Sequence } from 'remotion';\n"
+        "import { FeatureGrid, StageFrame, createBeatClock, createStringLookup } from './kit';\n"
+        "export const GeneratedScene = (props: any) => {\n"
+        "  const clock = createBeatClock(props.alignment, props.fps);\n"
+        "  const t = createStringLookup(props.strings);\n"
+        "  const b1 = clock.beatWindow('b1');\n"
+        "  return (\n"
+        "    <Sequence from={b1.from} durationInFrames={b1.durationInFrames}>\n"
+        "      <StageFrame palette={props.palette} aspectProfile={props.aspectProfile} "
+        "direction={props.direction} fontFamily={props.fontFamily} progress={0.5} "
+        "attributionFooter={props.attributionFooter}>\n"
+        "        <FeatureGrid cards={[{ title: t('k1'), icon: 'cpu' }]} "
+        "cueFrames={[clock.wordFrameInBeat('b1', 'go')]} />\n"
+        "      </StageFrame>\n"
+        "    </Sequence>\n"
+        "  );\n"
+        "};\n"
+    )
+    assert lint_remotion_source(good_tsx, allowed_string_keys=("k1",)) == []

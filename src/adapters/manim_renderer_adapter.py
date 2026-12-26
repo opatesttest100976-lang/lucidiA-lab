@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import json
 import logging
 import math
 import os
 import re
+import signal
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -199,25 +201,36 @@ class DefaultSubprocessRunner:
         """
         cmd, clean_env, timeout = _validate_subprocess_args(argv, env, timeout_seconds)
 
-        # Spawn child process off the event loop with explicit shell=False and timeout.
+        # Spawn in a new POSIX session so timeouts kill child trees (e.g. chrome-headless-shell).
         def _exec() -> SubprocessResult:
-            """Execute the blocking `subprocess.run` call inside a worker thread.
+            """Execute the command via `Popen` and terminate its process group on timeout.
 
             Returns:
                 Captured `SubprocessResult` from the completed process.
             """
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 cmd,
                 cwd=str(cwd),
                 env=clean_env,
-                input=input_text,
-                shell=False,
-                capture_output=True,
+                stdin=subprocess.PIPE if input_text is not None else None,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=timeout,
-                check=False,
+                shell=False,
+                start_new_session=(os.name != "nt"),
             )
-            return SubprocessResult(proc.returncode, proc.stdout, proc.stderr)
+            try:
+                stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # Terminate the entire process group so orphaned headless children never linger.
+                if os.name != "nt":
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                else:
+                    proc.kill()
+                proc.communicate()
+                raise
+            return SubprocessResult(proc.returncode, stdout, stderr)
 
         try:
             return await asyncio.to_thread(_exec)

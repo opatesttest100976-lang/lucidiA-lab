@@ -197,9 +197,11 @@ def _select_visual_job(
             kind, mode, ken_burns, opacity = cue.kind, cue.mode, cue.ken_burns, cue.opacity
             prompt_src = cue.prompt
     elif idx == 0 or beat.visual_archetype == "callout":
-        # Hook/callout beats always prefer a crisp static keyframe PiP card.
+        # Default auto Beat 1/callout keyframes to subtle translucent backdrop behind hero card.
         if config.enable_keyframes:
             kind = "keyframe"
+            mode = "backdrop"
+            opacity = 0.22
     elif (
         not beat.code_snippet
         and not beat.math_tex

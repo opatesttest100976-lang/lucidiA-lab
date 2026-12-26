@@ -1397,6 +1397,15 @@ def test_m28_1_2d_feature_cards_markup_highlight_and_callout_pointer(
     assert EDITORIAL_LIGHT.accent_warning in mk.kwargs["text"]
     assert "&amp;" in mk.kwargs["text"]
     assert mk.kwargs["color"] == EDITORIAL_LIGHT.text_primary
+    # Verify palette=None inherits active EDITORIAL_LIGHT ink instead of white STUDIO_DARK.
+    from lucidia_manim_kit.palettes import set_active_palette
+
+    set_active_palette(EDITORIAL_LIGHT)
+    try:
+        mk_inherited = markup_highlight("Light ink", layout=ly_16, font_profile=en)
+        assert mk_inherited.kwargs["color"] == EDITORIAL_LIGHT.text_primary
+    finally:
+        set_active_palette(None)
     with pytest.raises(RenderError, match="Invalid Pango XML"):
         markup_highlight("<span>unclosed", layout=ly_16, font_profile=en)
 

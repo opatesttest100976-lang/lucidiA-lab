@@ -2862,3 +2862,68 @@ def test_cli_artifacts_dir_wiring_and_guard(tmp_path: Path) -> None:
     )
     with pytest.raises(StudioError, match="/content/drive"):
         _build_studio_orchestrator(bad_args, repo, audio_dir=audio_dir)  # type: ignore[arg-type]
+
+
+# Confirm DefaultSubprocessRunner spawns new POSIX session and kills process group on timeout.
+def test_default_subprocess_runner_kills_process_group_on_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify `start_new_session` and `os.killpg` cleanup when a child process times out.
+
+    Args:
+        monkeypatch: Pytest fixture patching `subprocess.Popen` and `os.killpg`.
+        tmp_path: Pytest temporary directory used as child `cwd`.
+    """
+    import os
+    import signal
+    import subprocess
+
+    from src.adapters.manim_renderer_adapter import DefaultSubprocessRunner, build_scrubbed_env
+
+    popen_kwargs: list[dict[str, Any]] = []
+    killed_groups: list[tuple[int, int]] = []
+
+    class _FakeProc:
+        """Fake `Popen` raising `TimeoutExpired` once then returning cleanly on reap."""
+
+        pid = 42424
+        returncode = -9
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            """Capture spawn keyword arguments."""
+            del args
+            popen_kwargs.append(dict(kwargs))
+            self._timed_out = False
+
+        def communicate(
+            self, input: str | None = None, timeout: float | None = None
+        ) -> tuple[str, str]:
+            """Simulate one timeout before reaping child streams."""
+            del input, timeout
+            if not self._timed_out:
+                self._timed_out = True
+                raise subprocess.TimeoutExpired(cmd="fake", timeout=1.0)
+            return ("", "timed out")
+
+        def kill(self) -> None:
+            """Windows fallback kill stub."""
+            killed_groups.append((self.pid, 9))
+
+    monkeypatch.setattr(subprocess, "Popen", _FakeProc)
+    if os.name != "nt":
+        monkeypatch.setattr(os, "getpgid", lambda pid: pid)
+        monkeypatch.setattr(os, "killpg", lambda pgid, sig: killed_groups.append((pgid, sig)))
+
+    runner = DefaultSubprocessRunner()
+    with pytest.raises(RenderError, match="failed"):
+        asyncio.run(
+            runner.run(
+                ["echo", "hi"],
+                cwd=tmp_path,
+                env=build_scrubbed_env(),
+                timeout_seconds=1.0,
+            )
+        )
+    assert popen_kwargs[0]["start_new_session"] is (os.name != "nt")
+    expected_sig = signal.SIGKILL if os.name != "nt" else 9
+    assert killed_groups == [(42424, expected_sig)]

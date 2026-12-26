@@ -203,6 +203,9 @@ def test_remotion_protocol_guard_and_timeout_bounds(tmp_path: Path) -> None:
     for bad_promo in (0.0, -1.0, 301.0, True, float("inf")):
         with pytest.raises(RenderError):
             RemotionRendererAdapter(promotion_timeout_seconds=bad_promo)
+    for bad_conc in (0, 9, True, -2):
+        with pytest.raises(RenderError, match="concurrency"):
+            RemotionRendererAdapter(concurrency=bad_conc)
 
     # Static guard blocks unsafe TSX before any workspace directory is created.
     bp, pack, track = _make_fixtures()
@@ -367,7 +370,46 @@ def test_remotion_preview_final_portrait_and_chromium_hint(
     )
     fin_cmd, _, _, fin_to = final_runner.calls[0]
     assert fin_to == 180.0 and "--gl=swangle" in fin_cmd and "--muted" in fin_cmd
+    assert any(tok.startswith("--concurrency=") for tok in fin_cmd)
     assert not any(tok.startswith("--scale") for tok in fin_cmd)
+    # 4. Long 40s final render scales timeout up to 300s and compacts URL footer.
+    long_runner = _FakeRemotionRunner()
+    long_adp = RemotionRendererAdapter(
+        runner=long_runner,
+        kit_dir=kit_dir,
+        concurrency=3,
+        promotion_timeout_seconds=180.0,
+    )
+    long_track = AlignmentTrack(
+        locale="fr-FR",
+        words=(WordTiming(word="hello", start=0.0, end=0.5),),
+        total_duration_seconds=40.0,
+    )
+    long_pack = pack_port.model_copy(
+        update={
+            "cc_by_attribution_footer": (
+                "Source: Google Developers Blog "
+                "(https://developers.googleblog.com/en/very/long/article/path) (CC-BY-4.0)"
+            )
+        }
+    )
+    asyncio.run(
+        long_adp.render_scene(
+            _VALID_TSX,
+            bp_port,
+            long_pack,
+            long_track,
+            str(audio_file),
+            output_dir=str(out_root),
+            preview_quality=False,
+        )
+    )
+    long_cmd, _, _, long_to = long_runner.calls[0]
+    assert long_to == 300.0 and "--concurrency=3" in long_cmd
+    long_props = json.loads(
+        (out_root / bp_port.scene_id / "fr-FR" / "input_props.json").read_text(encoding="utf-8")
+    )
+    assert "https://" not in long_props["attributionFooter"]
     props_fin = json.loads(
         (out_root / bp_port.scene_id / "fr-FR" / "input_props.json").read_text(encoding="utf-8")
     )

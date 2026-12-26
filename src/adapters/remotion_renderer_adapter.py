@@ -13,10 +13,12 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import re
 import shutil
 from pathlib import Path
 
+from lucidia_manim_kit.components import compact_attribution_text
 from lucidia_manim_kit.layout import srt_from_alignment
 from src.adapters.ffmpeg_media_finalizer import atomic_write_text, finalize_rendered_media
 from src.adapters.ffmpeg_postprod import AudioPostProdConfig, VideoDeliveryConfig
@@ -171,6 +173,7 @@ class RemotionRendererAdapter:
         kit_dir: Path | None = None,
         gl_backend: str = "swangle",
         palette: str = "editorial_light",
+        concurrency: int | None = None,
         postprod_config: AudioPostProdConfig | None = None,
         delivery_config: VideoDeliveryConfig | None = None,
     ) -> None:
@@ -189,11 +192,13 @@ class RemotionRendererAdapter:
             kit_dir: Optional path to `lucidia_remotion_kit/` (defaults to repo root sibling).
             gl_backend: Remotion `--gl` backend (`"swangle"` default for headless Linux).
             palette: Default palette identifier passed via `input_props.json`.
+            concurrency: Optional Remotion `--concurrency` worker count (`1..8`).
             postprod_config: Optional FFmpeg audio post-production configuration.
             delivery_config: Optional FFmpeg H.264 encoding and burned-in caption settings.
 
         Raises:
-            RenderError: If `timeout_seconds` or `promotion_timeout_seconds` is invalid.
+            RenderError: If `timeout_seconds`, `promotion_timeout_seconds`, or `concurrency`
+                is invalid.
         """
         # Guard preview and production promotion timeouts separately (<= 60s vs <= 300s).
         if (
@@ -217,6 +222,17 @@ class RemotionRendererAdapter:
                 f"Unsupported gl_backend {gl_backend!r}; expected one of "
                 f"{sorted(_ALLOWED_GL_BACKENDS)}."
             )
+        # Bound Remotion Chromium worker concurrency to avoid CPU thrashing or OOMs.
+        if concurrency is None:
+            resolved_concurrency = min(4, max(2, os.cpu_count() or 2))
+        elif (
+            isinstance(concurrency, bool)
+            or not isinstance(concurrency, int)
+            or not (1 <= concurrency <= 8)
+        ):
+            raise RenderError(f"concurrency must be an integer in [1, 8], got {concurrency!r}.")
+        else:
+            resolved_concurrency = concurrency
         self._runner: SubprocessRunner = runner or DefaultSubprocessRunner()
         self._default_output_dir = default_output_dir
         self._preview_quality = preview_quality
@@ -228,6 +244,7 @@ class RemotionRendererAdapter:
         self._kit_dir = kit_dir or (Path(__file__).resolve().parents[2] / "lucidia_remotion_kit")
         self._gl_backend = cleaned_gl
         self._palette = palette.strip() or "editorial_light"
+        self._concurrency = resolved_concurrency
         self._postprod_config = postprod_config or AudioPostProdConfig()
         self._delivery_config = delivery_config or VideoDeliveryConfig()
 
@@ -308,7 +325,9 @@ class RemotionRendererAdapter:
             "codeFontFamily": script_pack.code_font_family,
             "aspectProfile": blueprint.aspect_profile.value,
             "palette": self._palette,
-            "attributionFooter": script_pack.cc_by_attribution_footer,
+            # Compact verbose URL footers identically to Manim for clean single-line display.
+            "attributionFooter": compact_attribution_text(script_pack.cc_by_attribution_footer)
+            or script_pack.cc_by_attribution_footer,
             "strings": dict(script_pack.strings),
             "alignment": alignment.model_dump(mode="json"),
             "fps": fps,
@@ -337,6 +356,7 @@ class RemotionRendererAdapter:
             f"--props={props_path}",
             "--overwrite",
             "--muted",
+            f"--concurrency={self._concurrency}",
         ]
         # Pass --gl=swangle by default so headless Linux renders without a display server.
         if self._gl_backend:
@@ -344,9 +364,16 @@ class RemotionRendererAdapter:
         if use_preview:
             argv.append("--scale=0.5")
 
-        # Run Remotion inside kit_dir so node_modules resolves deterministically.
+        # Run Remotion inside kit_dir and scale promotion timeout with audio duration.
         render_cwd = self._kit_dir if self._kit_dir.is_dir() else work_dir
-        render_timeout = self._timeout_seconds if use_preview else self._promotion_timeout_seconds
+        if use_preview:
+            render_timeout = self._timeout_seconds
+        else:
+            dur_budget = round(60.0 + float(alignment.total_duration_seconds) * 6.0, 2)
+            render_timeout = min(
+                _MAX_PROMOTION_TIMEOUT_SECONDS,
+                max(self._promotion_timeout_seconds, dur_budget),
+            )
         env = build_scrubbed_env()
         render_res = await self._runner.run(
             argv, cwd=render_cwd, env=env, timeout_seconds=render_timeout
